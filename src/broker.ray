@@ -23,6 +23,8 @@ pub enum Bk {
     Ack(string, string, Channel<Json>),
     Nack(string, string, Channel<Json>),
     Stats(string, Channel<Json>),
+    /// The oldest N ready messages of a queue, without pulling them.
+    Peek(string, int, Channel<Json>),
     Tick,
     // Apagado ordenado: cierra los WAL y suelta el candado del directorio (raylang M115.2) —
     // imprescindible para un reinicio EN el mismo proceso (el flock no muere con la fibra).
@@ -312,6 +314,26 @@ fn stats_one(b: Broker, name: string) -> Json {
     }
 }
 
+fn do_peek(b: Broker, name: string, n: int) -> Json {
+    match (get(b.queues, name)) {
+        Option.None => jerr("unknown queue: " + name),
+        Option.Some(en) => {
+            var msgs: [Json] = [];
+            for msg in queue.peek(en.state, n) {
+                var m: Map<string, Json> = Map.new();
+                m.insert("id", Json.JStr(msg.id));
+                m.insert("body", Json.JStr(msg.body));
+                m.insert("attempt", Json.JNum(msg.attempt as float));
+                msgs.push(Json.JObject(m));
+            }
+            var out: Map<string, Json> = Map.new();
+            out.insert("messages", Json.JArray(msgs));
+            out.insert("ready", Json.JNum(queue.depths(en.state).ready as float));
+            Json.JObject(out)
+        },
+    }
+}
+
 fn do_tick(b: Broker) {
     let now = time.monotonic_millis();
     // Snapshot the names: to_dlq may create `<name>.dlq` entries mid-loop.
@@ -354,6 +376,9 @@ fn actor_loop(ch: Channel<Bk>, b: Broker) {
                     },
                     Bk.Stats(q, reply) => {
                         send(reply, do_stats(b, q));
+                    },
+                    Bk.Peek(q, n, reply) => {
+                        send(reply, do_peek(b, q, n));
                     },
                     Bk.Stop(done) => {
                         for (name, entry) in b.queues {

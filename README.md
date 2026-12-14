@@ -55,7 +55,27 @@ broker sobre el mismo dir falla con un error claro en vez de corromper.
 rayq serve [--dir DIR] [--bind H] [--port N] [--visibility MS] [--max-attempts N] [--drain MS]
 rayq push QUEUE BODY | pull QUEUE [--wait MS] [--ack] | ack/nack QUEUE ID
 rayq stats [QUEUE]
+rayq peek QUEUE [--limit N]      # los más viejos que esperan, sin sacarlos (QUEUE.dlq: los fallidos)
 rayq worker QUEUE -- CMD [ARGS...]
+rayq mcp                         # MCP por stdio para un agente
+```
+
+`peek` (método RPC `peek {queue, limit?}`) mira sin tocar: no arranca el reloj de visibilidad ni
+cuenta un intento.
+
+## MCP
+
+`rayq mcp [--server H] [--port N]` es un servidor [MCP](https://modelcontextprotocol.io) por stdio
+sobre el RPC de un broker en marcha, para un asistente o un agente:
+
+| Herramienta | Qué hace |
+|---|---|
+| `queue_stats` (lectura) | por cola: listos, en vuelo, retrasados; empujados, confirmados, a la DLQ |
+| `peek_messages` (lectura) | los más viejos que esperan en una cola o en su `.dlq`, sin sacarlos |
+| `push` | añade un mensaje; un consumidor actuará sobre él, así que no se declara inofensiva y un agente pregunta antes |
+
+```sh
+claude mcp add rayq -- /ruta/a/rayq mcp --port 7450
 ```
 
 `pull --ack` confirma al recibir (at-most-once: si tu proceso muere después,
@@ -91,7 +111,7 @@ varios registros, un sync) sigue siendo el paso natural — ver v2.
 | `worker`: un comando del SO por mensaje (stdin, exit 0 = ack) | ✅ |
 | Apagado graceful (SIGTERM/SIGINT vía rpc.serve_graceful) | ✅ |
 | Binario nativo (broker y cliente; E2E verificado) | ✅ |
-| Tests (WAL, máquina de estados con tiempo manual, E2E con reinicio) | ✅ 10 |
+| Tests (WAL, máquina de estados con tiempo manual, E2E con reinicio, `peek`, MCP sobre el RPC) | ✅ 13, VM y nativo (raylang 1.27.134) |
 | Compactación durable (fsync del temporal antes del rename) | ✅ |
 | Volcado por registro (`fs.sync_data`; `fs.sync` al compactar) | ✅ (raylang 1.27.21) |
 | File locks (dos brokers, mismo dir) | ✅ (raylang M115.2: flock sobre `LOCK`) |
@@ -122,7 +142,7 @@ Requiere raylang ≥ 1.27.21; la dependencia `rpc` viene del índice de paquetes
 (`rpc = "^0.1.0"` en `ray.toml`, versión exacta fijada en `ray.lock`).
 
 ```sh
-ray test                      # 10 tests
+ray test                      # 13 tests
 ray run src/main.ray serve --dir /tmp/rayq-dev
 ray build --native src/main.ray -o rayq --release
 ray run debug/bench.ray       # throughput contra un broker en 18971

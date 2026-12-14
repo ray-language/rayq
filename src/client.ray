@@ -120,6 +120,33 @@ pub fn stats(host: string, port: int, q: string) -> int {
     })
 }
 
+// The oldest waiting messages, as pull prints them, without pulling them.
+pub fn peek(host: string, port: int, q: string, limit: int) -> int {
+    with_client(host, port, fn(c: rpc.Client) -> int {
+        var m: Map<string, Json> = Map.new();
+        m.insert("queue", Json.JStr(q));
+        m.insert("limit", Json.JNum(limit as float));
+        match (rpc.call(c, "peek", Json.JObject(m))) {
+            Result.Ok(j) => {
+                for msg in json.get_array(j, "messages").unwrap_or([]) {
+                    print(
+                        json.get_string(msg, "id").unwrap_or("")
+                            + "\t"
+                            + to_string(json.get_int(msg, "attempt").unwrap_or(0))
+                            + "\t"
+                            + json.get_string(msg, "body").unwrap_or("")
+                    );
+                }
+                0
+            },
+            Result.Err(e) => {
+                eprint("rayq: " + e);
+                1
+            },
+        }
+    })
+}
+
 // The consumer loop: one OS command per message — the body goes to the
 // child's stdin, exit 0 acks, anything else nacks (backoff + DLQ upstream).
 pub fn worker(host: string, port: int, q: string, argv: [string]) -> int {

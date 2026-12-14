@@ -1,0 +1,70 @@
+// rayq over MCP: a real broker over RPC on an ephemeral port, read through the MCP provider as a
+// client would (JSON-RPC lines in, lines out). Peeking must not pull.
+import std/fs;
+import std/json;
+import std/net;
+import rpc/rpc;
+import mcp/serve;
+import queue;
+import broker;
+import server;
+import mcpserver;
+
+fn rpc_line(id: int, method: string, params: string) -> string {
+    `{"jsonrpc":"2.0","id":${id},"method":"${method}","params":${params}}`
+}
+
+fn call(p: serve.Provider, tool: string, args: string) -> (string, bool) {
+    let line = serve.handle(p, rpc_line(1, "tools/call", `{"name":"${tool}","arguments":${args}}`))
+        .unwrap();
+    let r = json.member(json.parse(line).unwrap(), "result").unwrap();
+    let content = json.get_array(r, "content").unwrap();
+    (json.get_string(content[0], "text").unwrap(), json.get_bool(r, "isError").unwrap_or(false))
+}
+
+@test
+fn an_agent_reads_depths_and_waiting_messages() {
+    let dir = fs.make_temp_dir("rayq-mcp").unwrap();
+    let bk = broker.start(dir, queue.default_tuning()).unwrap();
+    let listener = net.tcp_listen("127.0.0.1", 0).unwrap();
+    let port = net.local_port(listener);
+    spawn(fn() {
+        server.serve_on(listener, bk);
+    });
+    let p = mcpserver.build(mcpserver.Broker { host: "127.0.0.1", port: port });
+    let list = serve.handle(p, rpc_line(2, "tools/list", "{}")).unwrap();
+    for name in ["queue_stats", "peek_messages", "push"] {
+        assert(list.contains(`"name":"${name}"`));
+    }
+
+    let (none, _) = call(p, "queue_stats", "{}");
+    assert_eq(none, "No queues yet.");
+    for body in ["resize a.png", "resize b.png", "resize c.png"] {
+        let (pushed, failed) = call(p, "push", `{"queue":"jobs","body":"${body}"}`);
+        assert(!failed);
+        assert(pushed.starts_with("pushed to jobs as "));
+    }
+    // A consumer takes the first one.
+    let c = rpc.connect("127.0.0.1", port).unwrap();
+    rpc.call(c, "pull", json.parse(`{"queue":"jobs"}`).unwrap()).unwrap();
+    rpc.disconnect(c);
+
+    let (stats, _) = call(p, "queue_stats", `{"queue":"jobs"}`);
+    assert_eq(stats, "jobs: 2 ready, 1 in flight, 0 delayed; 3 pushed, 0 acked, 0 dead-lettered");
+    let (peeked, _) = call(p, "peek_messages", `{"queue":"jobs","limit":1}`);
+    let lines = peeked.split("\n");
+    assert_eq(lines[0], "jobs: the oldest 1 of 2 waiting (id, attempts so far, body):");
+    assert(lines[1].ends_with("\t0\tresize b.png"));
+    // Peeking pulled nothing.
+    let (again, _) = call(p, "queue_stats", "{}");
+    assert_eq(again, "jobs: 2 ready, 1 in flight, 0 delayed; 3 pushed, 0 acked, 0 dead-lettered");
+
+    let (dlq, dlq_failed) = call(p, "peek_messages", `{"queue":"nope"}`);
+    assert(dlq_failed);
+    assert(dlq.contains("unknown queue: nope"));
+    let (missing, missing_failed) = call(p, "peek_messages", "{}");
+    assert(missing_failed);
+    assert(missing.contains("'queue' is required"));
+    broker.stop(bk);
+    fs.remove_all(dir);
+}

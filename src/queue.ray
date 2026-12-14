@@ -68,6 +68,20 @@ pub fn pull_one(q: QueueState, t: Tuning, now_ms: int) -> Option<Msg> {
     }
 }
 
+// The oldest `n` ready messages, untouched: no visibility clock, no attempt counted.
+pub fn peek(q: QueueState, n: int) -> [Msg] {
+    var out: [Msg] = [];
+    var i = 0;
+    while (i < n) {
+        match (deque.get(q.ready, i)) {
+            Option.Some(m) => out.push(m),
+            Option.None => break,
+        }
+        i = i + 1;
+    }
+    out
+}
+
 pub fn ack_one(q: QueueState, id: string) -> bool {
     if (q.inflight.contains_key(id)) {
         q.inflight.remove(id);

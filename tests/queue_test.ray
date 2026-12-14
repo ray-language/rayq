@@ -123,3 +123,18 @@ fn pending_covers_ready_inflight_and_delayed() {
         Option.None => panic("ready lost by pending()"),
     }
 }
+
+@test
+fn peek_leaves_the_queue_as_it_was() {
+    var q = queue.new_queue();
+    queue.enqueue(q, "a", "one", 0);
+    queue.enqueue(q, "b", "two", 0);
+    queue.enqueue(q, "c", "three", 0);
+    let first = queue.peek(q, 2);
+    assert_eq(first.map(fn(m: queue.Msg) -> string { m.id }), ["a", "b"]);
+    assert_eq(queue.peek(q, 10).len(), 3);
+    assert_eq(queue.depths(q).ready, 3);
+    // The next pull still gets the oldest, on its first attempt.
+    let m = queue.pull_one(q, queue.default_tuning(), 0).unwrap();
+    assert_eq((m.id, m.attempt), ("a", 1));
+}

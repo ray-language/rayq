@@ -1,0 +1,128 @@
+// rayq over MCP (`rayq mcp`): an assistant or an agent looks at a running broker through its
+// RPC surface: how deep each queue is (ready, in flight, delayed, dead) and what is waiting in
+// it, without pulling anything. `push` adds a message, which a consumer will act on: it says
+// nothing about being harmless, so an agent asks before it runs.
+import std/json;
+from std/json import Json;
+import rpc/rpc;
+import mcp/serve;
+from mcp/serve import Provider;
+
+pub const VERSION: string = "0.1.0";
+
+const INSTRUCTIONS: string = `rayq is a job queue broker with at-least-once delivery: pull starts a visibility clock, ack removes, nack retries with backoff, and a message out of attempts goes to the dead-letter queue '<queue>.dlq'. queue_stats shows how deep each queue is; a growing 'ready' means slow consumers, a growing 'dead' means failing jobs. peek_messages shows the oldest waiting messages (look at '<queue>.dlq' for the failures) without pulling them.`;
+
+const STATS_SCHEMA: string = `{"type":"object","properties":{"queue":{"type":"string","description":"One queue; default all"}}}`;
+
+const PEEK_SCHEMA: string = `{"type":"object","properties":{
+"queue":{"type":"string","description":"A queue, or its dead letters as '<queue>.dlq'"},
+"limit":{"type":"integer","minimum":1,"maximum":100,"description":"Default 10"}},
+"required":["queue"]}`;
+
+const PUSH_SCHEMA: string = `{"type":"object","properties":{"queue":{"type":"string"},"body":{"type":"string"}},"required":["queue","body"]}`;
+
+pub struct Broker {
+    host: string,
+    port: int,
+}
+
+fn call(b: Broker, method: string, params: Json) -> Result<Json, string> {
+    let c = rpc.connect(b.host, b.port)
+        .map_err(fn(e: string) -> string { "rayq at ${b.host}:${b.port}: ${e}" })?;
+    let r = rpc.call(c, method, params);
+    rpc.disconnect(c);
+    r
+}
+
+// The RPC params of a built object (`json.Obj` renders to text only).
+fn params(o: json.Obj) -> Json {
+    json.parse(o.render()).unwrap_or(Json.JNull)
+}
+
+fn text(args: Json, key: string) -> string {
+    json.get_string(args, key).unwrap_or("")
+}
+
+fn line(name: string, s: Json) -> string {
+    let n = fn(k: string) -> int { json.get_int(s, k).unwrap_or(0) };
+    "${name}: ${n("ready")} ready, ${n("inflight")} in flight, ${n("delayed")} delayed; ${n("pushed")} pushed, ${n("acked")} acked, ${n("dead")} dead-lettered"
+}
+
+pub fn queue_stats(b: Broker, args: Json) -> Result<string, string> {
+    let q = text(args, "queue");
+    let query = if (q == "") { json.obj() } else { json.obj().field("queue", q) };
+    let j = call(b, "stats", query.params())?;
+    if (q != "") {
+        return Result.Ok(line(q, j));
+    }
+    let names: [string] = match (j) {
+        Json.JObject(m) => m.keys().sort(),
+        _ => [],
+    };
+    if (names.len() == 0) {
+        return Result.Ok("No queues yet.");
+    }
+    Result.Ok(join(names.map(fn(n: string) -> string {
+        line(n, json.member(j, n).unwrap_or(Json.JNull))
+    }), "\n"))
+}
+
+pub fn peek_messages(b: Broker, args: Json) -> Result<string, string> {
+    let q = text(args, "queue");
+    if (q == "") {
+        return Result.Err("'queue' is required");
+    }
+    let limit = json.get_int(args, "limit").unwrap_or(10);
+    let j = call(b, "peek", json.obj().field("queue", q).field("limit", limit).params())?;
+    let msgs = json.get_array(j, "messages").unwrap_or([]);
+    let ready = json.get_int(j, "ready").unwrap_or(0);
+    if (msgs.len() == 0) {
+        return Result.Ok("${q}: nothing waiting.");
+    }
+    var out: [string] = [
+        "${q}: the oldest ${msgs.len()} of ${ready} waiting (id, attempts so far, body):"
+    ];
+    for m in msgs {
+        out.push(
+            "${json.get_string(m, "id").unwrap_or("?")}\t${json.get_int(m, "attempt").unwrap_or(0)}\t${json.get_string(m, "body").unwrap_or("")}"
+        );
+    }
+    Result.Ok(join(out, "\n"))
+}
+
+pub fn push(b: Broker, args: Json) -> Result<string, string> {
+    let q = text(args, "queue");
+    if (q == "") {
+        return Result.Err("'queue' is required");
+    }
+    let body = json.get_string(args, "body").ok_or("'body' is required")?;
+    let j = call(b, "push", json.obj().field("queue", q).field("body", body).params())?;
+    Result.Ok("pushed to ${q} as ${json.get_string(j, "id").unwrap_or("?")}")
+}
+
+pub fn build(b: Broker) -> Provider {
+    var p = serve.provider("rayq", VERSION);
+    p.instructions = INSTRUCTIONS;
+    serve.read_only_tool(
+        p,
+        "queue_stats",
+        "How deep each queue is: ready, in flight, delayed, and how many were pushed, acked and dead-lettered.",
+        STATS_SCHEMA,
+        fn(args: Json) -> Result<string, string> { queue_stats(b, args) }
+    );
+    serve.read_only_tool(
+        p,
+        "peek_messages",
+        "The oldest messages waiting in a queue (or in '<queue>.dlq'), without pulling them: no visibility clock, no attempt counted.",
+        PEEK_SCHEMA,
+        fn(args: Json) -> Result<string, string> { peek_messages(b, args) }
+    );
+    serve.tool(
+        p,
+        "push",
+        "Adds a message to a queue (created on first use); a consumer will act on it. Returns its id.",
+        PUSH_SCHEMA,
+        fn(args: Json) -> Result<string, string> { push(b, args) }
+    );
+    p
+}

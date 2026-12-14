@@ -1,7 +1,8 @@
 // rayq — the RPC surface over the broker actor (packages/rpc, JSON params).
 //
 // Methods: push {queue, body} → {id} · pull {queue} → {id, body, attempt} |
-// null · ack/nack {queue, id} · stats {queue?}. A broker-level "error" field
+// null · ack/nack {queue, id} · stats {queue?} · peek {queue, limit?} →
+// {messages, ready} (the oldest ready messages, not pulled). A broker-level "error" field
 // becomes an RPC err so clients get Result semantics end to end.
 import std/json;
 from std/json import Json;
@@ -60,6 +61,15 @@ pub fn handle(bk: Channel<broker.Bk>, req: rpc.Req) -> Result<Json, string> {
         let q = json.get_string(req.params, "queue").unwrap_or("");
         reply_or_err(broker.ask(bk, fn(reply: Channel<Json>) -> broker.Bk {
             broker.Bk.Stats(q, reply)
+        }))
+    } else if (req.method == "peek") {
+        let q = param_str(req, "queue")?;
+        var n = json.get_int(req.params, "limit").unwrap_or(10);
+        if (n < 1 || n > 1000) {
+            return Result.Err("param 'limit' must be 1..1000");
+        }
+        reply_or_err(broker.ask(bk, fn(reply: Channel<Json>) -> broker.Bk {
+            broker.Bk.Peek(q, n, reply)
         }))
     } else {
         Result.Err("unknown method: " + req.method)
