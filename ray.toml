@@ -1,7 +1,8 @@
 [package]
 name = "rayq"
 version = "0.1.0"
-raylang = "1.27.21"
+raylang = "1.27.134"
 
 [dependencies]
 rpc = "^0.2.0"
+mcp = "^0.3.2"
