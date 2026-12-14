@@ -3,6 +3,8 @@ import queue;
 import broker;
 import server;
 import client;
+import mcpserver;
+import mcp/serve;
 
 const DEFAULT_PORT: int = 7450;
 
@@ -15,6 +17,10 @@ fn usage() {
     eprint("  rayq ack QUEUE ID");
     eprint("  rayq nack QUEUE ID          (backoff retry; DLQ '<queue>.dlq' when spent)");
     eprint("  rayq stats [QUEUE]");
+    eprint(
+        "  rayq peek QUEUE [--limit N]  (the oldest waiting, not pulled; QUEUE.dlq for failures)"
+    );
+    eprint("  rayq mcp                    (MCP over stdio for an agent: stats, peek, push)");
     eprint("  rayq worker QUEUE -- CMD [ARGS...]   (body on stdin; exit 0 = ack)");
     eprint("");
     eprint(
@@ -138,6 +144,14 @@ fn main() -> int {
     } else if (cmd == "stats") {
         let q = if (pos.len() > 0) { pos[0] } else { "" };
         client.stats(host, port, q)
+    } else if (cmd == "peek") {
+        if (pos.len() < 1) {
+            usage();
+            return 1;
+        }
+        client.peek(host, port, pos[0], flag_int(av, "--limit", 10))
+    } else if (cmd == "mcp") {
+        serve.stdio(mcpserver.build(mcpserver.Broker { host: host, port: port }))
     } else if (cmd == "worker") {
         if (pos.len() < 1) {
             usage();
